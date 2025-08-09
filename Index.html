@@ -1,0 +1,211 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+  <title>Mini Farm - 8bit (mobile)</title>
+  <style>
+    html,body { margin:0; padding:0; height:100%; background:#1b2b1f; color:#fff; font-family: monospace; -webkit-user-select:none; user-select:none; }
+    #game-container { width:100%; height:100vh; touch-action: none; }
+    .hud { position: absolute; left:8px; top:8px; z-index: 10; background: rgba(0,0,0,0.35); padding:6px; border-radius:6px; font-size:14px; }
+    .tools { position: absolute; right:8px; bottom:8px; z-index: 10; display:flex; gap:8px; }
+    .tool-btn { min-width:64px; height:48px; background: rgba(255,255,255,0.06); color:#fff; display:flex; align-items:center; justify-content:center; border-radius:6px; font-size:12px; padding:6px; box-sizing:border-box; text-align:center; }
+    .tool-btn.active { background: rgba(255,255,255,0.18); }
+    .topbar { position:absolute; right:8px; top:8px; background: rgba(0,0,0,0.35); padding:6px; border-radius:6px; font-size:13px; }
+  </style>
+</head>
+<body>
+  <div id="game-container"></div>
+  <div class="hud" id="hud">Ferramenta: <span id="toolName">Enxada</span><br>Seeds: <span id="seeds">5</span>  $: <span id="money">0</span></div>
+  <div class="topbar">Toque nos tiles para interagir</div>
+  <div class="tools">
+    <div class="tool-btn active" id="btn-hoe">Enxada</div>
+    <div class="tool-btn" id="btn-seed">Semente</div>
+    <div class="tool-btn" id="btn-water">Regador</div>
+    <div class="tool-btn" id="btn-harvest">Colher</div>
+  </div>
+
+  <!-- Phaser 3 CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+  <script>
+  // Mini farm - mobile single-file
+  class FarmScene extends Phaser.Scene {
+    constructor() {
+      super('farm');
+      this.tileSize = 48;
+      this.gridW = 6;
+      this.gridH = 6;
+      this.tool = 'hoe';
+      this.inventory = { seeds: 5, money: 0 };
+      this.tiles = [];
+    }
+
+    create() {
+      this.createTextures();
+
+      const offsetX = Math.round((this.scale.width - this.gridW * this.tileSize)/2);
+      const offsetY = Math.round((this.scale.height - this.gridH * this.tileSize)/2);
+      this.fieldOrigin = { x: offsetX, y: offsetY };
+
+      for (let y=0;y<this.gridH;y++) {
+        this.tiles[y] = [];
+        for (let x=0;x<this.gridW;x++) {
+          const px = offsetX + x*this.tileSize;
+          const py = offsetY + y*this.tileSize;
+          const tileImg = this.add.image(px, py, 'ground').setOrigin(0).setDisplaySize(this.tileSize, this.tileSize);
+          tileImg.setInteractive();
+          tileImg.on('pointerdown', () => this.onTileTap(x,y));
+          this.tiles[y][x] = { state: 'ground', sprite: tileImg, plant: null };
+        }
+      }
+
+      this.updateHUD();
+
+      const toolMap = { 'btn-hoe':'hoe', 'btn-seed':'seed','btn-water':'water','btn-harvest':'harvest' };
+      Object.keys(toolMap).forEach(id => {
+        const el = document.getElementById(id);
+        el.addEventListener('click', () => {
+          this.tool = toolMap[id];
+          document.getElementById('toolName').innerText = el.innerText;
+          document.querySelectorAll('.tool-btn').forEach(b=>b.classList.remove('active'));
+          el.classList.add('active');
+        });
+      });
+
+      this.beep = freq => {
+        try {
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          o.type = 'square';
+          o.frequency.value = freq;
+          o.connect(g); g.connect(ctx.destination);
+          g.gain.value = 0.02;
+          o.start();
+          setTimeout(()=>{ o.stop(); ctx.close(); }, 80);
+        } catch(e){ }
+      };
+
+      // buy seeds quick (keyboard) - optional
+      this.input.keyboard.on('keydown-B', () => { this.buySeeds(); });
+    }
+
+    createTextures() {
+      const g = this.make.graphics({ x:0, y:0, add:false });
+      // ground
+      g.clear(); g.fillStyle(0x3a7a3a,1); g.fillRect(0,0,16,16);
+      g.fillStyle(0x2f5f2f,1); g.fillRect(0,12,16,4);
+      g.generateTexture('ground',16,16);
+      // tilled
+      g.clear(); g.fillStyle(0x5b3420,1); g.fillRect(0,0,16,16);
+      g.fillStyle(0x4b2a17,1); g.fillRect(0,10,16,6);
+      g.generateTexture('tilled',16,16);
+      // seed
+      g.clear(); g.fillStyle(0x5b3420,1); g.fillRect(0,0,16,16);
+      g.fillStyle(0xffff00,1); g.fillRect(7,7,2,2);
+      g.generateTexture('seed',16,16);
+      // sprout
+      g.clear(); g.fillStyle(0x5b3420,1); g.fillRect(0,0,16,16);
+      g.fillStyle(0x66cc66,1); g.fillRect(7,6,2,4);
+      g.generateTexture('sprout',16,16);
+      // grown
+      g.clear(); g.fillStyle(0x5b3420,1); g.fillRect(0,0,16,16);
+      g.fillStyle(0x2ecc71,1); g.fillRect(6,3,4,10);
+      g.fillStyle(0xffffff,1); g.fillRect(5,2,6,1);
+      g.generateTexture('grown',16,16);
+    }
+
+    onTileTap(x,y) {
+      const tile = this.tiles[y][x];
+      if (this.tool === 'hoe') {
+        if (tile.state === 'ground') {
+          tile.state = 'tilled';
+          tile.sprite.setTexture('tilled');
+          this.beep(440);
+        }
+      } else if (this.tool === 'seed') {
+        if (tile.state === 'tilled' && !tile.plant && this.inventory.seeds>0) {
+          const px = this.fieldOrigin.x + x*this.tileSize;
+          const py = this.fieldOrigin.y + y*this.tileSize;
+          const plantSprite = this.add.image(px,py,'seed').setOrigin(0).setDisplaySize(this.tileSize,this.tileSize);
+          tile.plant = { sprite: plantSprite, stage:0, plantedAt: Date.now(), timers: [] };
+          this.inventory.seeds--;
+          this.beep(660);
+          // Stage changes:
+          // after 30s -> sprout (visual step)
+          const t1 = setTimeout(()=> {
+            if (tile.plant && tile.plant.stage===0) {
+              tile.plant.stage = 1;
+              tile.plant.sprite.setTexture('sprout');
+              this.updateHUD();
+            }
+          }, 30000);
+          // after 60s -> grown (ready to harvest)
+          const t2 = setTimeout(()=> {
+            if (tile.plant) {
+              tile.plant.stage = 2;
+              tile.plant.sprite.setTexture('grown');
+              this.updateHUD();
+            }
+          }, 60000); // **1 minuto exato**
+          tile.plant.timers.push(t1,t2);
+        }
+      } else if (this.tool === 'water') {
+        if (tile.plant && tile.plant.stage < 2) {
+          // watering accelerates growth: immediately advance one stage (simple mechanic)
+          if (tile.plant.stage === 0) {
+            tile.plant.stage = 1;
+            tile.plant.sprite.setTexture('sprout');
+          } else if (tile.plant.stage === 1) {
+            tile.plant.stage = 2;
+            tile.plant.sprite.setTexture('grown');
+          }
+          // clear pending timers to avoid duplicated changes
+          if (tile.plant.timers) tile.plant.timers.forEach(t => clearTimeout(t));
+          this.beep(520);
+        }
+      } else if (this.tool === 'harvest') {
+        if (tile.plant && tile.plant.stage === 2) {
+          tile.plant.sprite.destroy();
+          tile.plant = null;
+          tile.state = 'ground';
+          tile.sprite.setTexture('ground');
+          this.inventory.money += 10;
+          this.beep(880);
+        }
+      }
+      this.updateHUD();
+    }
+
+    buySeeds() {
+      if (this.inventory.money >= 20) {
+        this.inventory.money -= 20;
+        this.inventory.seeds += 5;
+        this.updateHUD();
+      } else {
+        this.cameras.main.shake(150,0.002);
+      }
+    }
+
+    updateHUD() {
+      document.getElementById('seeds').innerText = this.inventory.seeds;
+      document.getElementById('money').innerText = this.inventory.money;
+      // tool name updated by DOM handlers
+    }
+  }
+
+  const config = {
+    type: Phaser.AUTO,
+    parent: 'game-container',
+    width: window.innerWidth,
+    height: window.innerHeight,
+    backgroundColor: '#123212',
+    scene: [FarmScene],
+    scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.CENTER_BOTH },
+    pixelArt: true,
+  };
+
+  new Phaser.Game(config);
+  </script>
+</body>
+</html>
